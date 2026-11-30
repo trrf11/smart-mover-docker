@@ -6,10 +6,10 @@
 #
 # Description: Moves media files from cache to array based on Jellyfin playback status
 # Author: Tim Fokker
-# Version: 1.1.0
-# Date: 2024-02-21
+# Version: see VERSION file in the repo root
 
-SCRIPT_VERSION="1.3.0"
+# Version comes from the VERSION file (single source of truth, shared with the web app)
+SCRIPT_VERSION="$(cat "$(dirname "${BASH_SOURCE[0]}")/../VERSION" 2>/dev/null || echo dev)"
 #
 # Requirements:
 # - jq: Install through Community Applications -> NerdPack

@@ -30,8 +30,18 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-# Version - update this when making changes
-APP_VERSION = "1.7.0"
+# Version - single source of truth is the VERSION file in the repo root.
+# Bump it with tools/bump-version.sh; CI blocks PRs that change code without a bump.
+def _read_version() -> str:
+    for candidate in (Path(__file__).resolve().parent.parent / "VERSION", Path("/app/VERSION")):
+        try:
+            return candidate.read_text().strip()
+        except OSError:
+            continue
+    return "dev"
+
+
+APP_VERSION = _read_version()
 
 # Initialize app
 app = FastAPI(

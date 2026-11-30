@@ -207,6 +207,13 @@ Translated to:    /mnt/cache/media/movies/The Matrix (1999)/movie.mkv
 - Verify PUID/PGID match your Unraid user
 - Check volume mount permissions
 
+## Versioning
+
+The version lives in the `VERSION` file and is shown in the web UI header and the mover log.
+
+- Every PR that changes the app must bump it: `tools/bump-version.sh patch|minor|major`. A PR check enforces this.
+- Merging to `main` publishes `trrf/smart-mover:latest` and `trrf/smart-mover:X.Y.Z`, and creates the `vX.Y.Z` tag and GitHub release.
+
 ## License
 
 MIT License

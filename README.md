@@ -11,6 +11,7 @@ A Docker-based web application for Unraid that intelligently moves watched media
 - **Smart Move Logic**:
   - Movies: Moves entire folder (video + subtitles + extras)
   - TV Shows: Moves episode files + matching subtitles
+  - Orphaned subtitles: Subtitles downloaded after the video was already moved (so they land on cache) are moved next to the video on the array
 - **Dry-Run Mode**: Preview changes before executing
 - **Run History**: Paginated log of past runs with expandable per-run log details (last 100 runs)
 - **Logging**: Configurable log levels with web viewer, copy-to-clipboard, and download

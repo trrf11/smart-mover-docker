@@ -1,0 +1,76 @@
+# Version Check
+# Runs on every PR: tests must pass, and any change to the shipped app
+# must come with a version bump in the VERSION file.
+
+name: Version Check
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require version bump for app changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch origin "$BASE_REF" --depth=50
+          changed=$(git diff --name-only "origin/$BASE_REF"...HEAD)
+          echo "Changed files:"; echo "$changed"
+
+          # Files that end up in the Docker image
+          if ! echo "$changed" | grep -qE '^(app/|scripts/|Dockerfile$|requirements\.txt$|VERSION$)'; then
+            echo "No app changes, version bump not required"
+            exit 0
+          fi
+
+          new=$(tr -d '[:space:]' < VERSION)
+          old=$(git show "origin/$BASE_REF:VERSION" 2>/dev/null | tr -d '[:space:]' || echo "0.0.0")
+          echo "Base version: $old, PR version: $new"
+
+          if ! [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=VERSION::VERSION must be semver (X.Y.Z), got '$new'"
+            exit 1
+          fi
+
+          highest=$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)
+          if [ "$new" = "$old" ] || [ "$highest" != "$new" ]; then
+            echo "::error file=VERSION::App files changed but VERSION was not bumped ($old). Run tools/bump-version.sh patch|minor|major"
+            exit 1
+          fi
+
+          if git ls-remote --exit-code --tags origin "refs/tags/v$new" >/dev/null; then
+            echo "::error file=VERSION::Tag v$new already exists, pick a higher version"
+            exit 1
+          fi
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: pytest tests/ -v
+
+      - name: Check shell scripts
+        run: |
+          for f in scripts/*.sh tools/*.sh; do bash -n "$f"; done

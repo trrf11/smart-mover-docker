@@ -1260,7 +1260,8 @@ process_played_items() {
     # Display summary
     if [ "$DRY_RUN" = true ]; then
         log_message "========================================="
-        log_message "Dry-run summary: Processed $count played items from Jellyfin"
+        log_message "Dry-run summary: Processed $((count + orphan_count)) of $total_jellyfin played items from Jellyfin"
+        log_message "  ($count with video on cache, $orphan_count with orphaned subtitles only)"
         log_message "========================================="
         if [ "$STATS_MOVIES_COUNT" -gt 0 ]; then
             log_message "  Movies: $STATS_MOVIES_COUNT would be moved"
@@ -1273,7 +1274,7 @@ process_played_items() {
             log_message "    - Subtitle files: $STATS_TV_SUBTITLES"
         fi
         if [ "$STATS_ORPHAN_SUBTITLES" -gt 0 ]; then
-            log_message "  Orphaned subtitles: $STATS_ORPHAN_SUBTITLES (would be moved, video already on array)"
+            log_message "  Orphaned subtitles: $STATS_ORPHAN_SUBTITLES would be moved for $orphan_count items (video already on array)"
         fi
         if [ "$total_files" -gt 0 ]; then
             log_message "  -----------------------------------------"
@@ -1287,7 +1288,8 @@ process_played_items() {
         fi
     else
         log_message "========================================="
-        log_message "Summary: Processed $count played items from Jellyfin"
+        log_message "Summary: Processed $((count + orphan_count)) of $total_jellyfin played items from Jellyfin"
+        log_message "  ($count with video on cache, $orphan_count with orphaned subtitles only)"
         log_message "========================================="
         if [ "$STATS_MOVIES_COUNT" -gt 0 ]; then
             log_message "  Movies: $STATS_MOVIES_COUNT moved"
@@ -1300,7 +1302,7 @@ process_played_items() {
             log_message "    - Subtitle files: $STATS_TV_SUBTITLES"
         fi
         if [ "$STATS_ORPHAN_SUBTITLES" -gt 0 ]; then
-            log_message "  Orphaned subtitles: $STATS_ORPHAN_SUBTITLES (moved, video already on array)"
+            log_message "  Orphaned subtitles: $STATS_ORPHAN_SUBTITLES moved for $orphan_count items (video already on array)"
         fi
         if [ "$total_files" -gt 0 ]; then
             log_message "  -----------------------------------------"

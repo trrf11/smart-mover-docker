@@ -14,7 +14,7 @@
     </div>
 
     <div class="stats-row">
-        <a href="https://github.com/timfokker/smart-mover-docker" target="_blank" class="stat" style="text-decoration: none;">
+        <a href="https://github.com/trrf11/smart-mover-docker" target="_blank" class="stat" style="text-decoration: none;">
             <div class="stat-value">GitHub</div>
             <div class="stat-label">Source code & issues</div>
         </a>
@@ -22,7 +22,7 @@
             <div class="stat-value">Support</div>
             <div class="stat-label">Unraid forum thread</div>
         </a>
-        <a href="https://github.com/timfokker/smart-mover-docker/issues/new" target="_blank" class="stat" style="text-decoration: none;">
+        <a href="https://github.com/trrf11/smart-mover-docker/issues/new" target="_blank" class="stat" style="text-decoration: none;">
             <div class="stat-value">Report Bug</div>
             <div class="stat-label">Open an issue</div>
         </a>
@@ -48,6 +48,24 @@
 
     <div class="card">
         <div class="faq-item">
+            <h3 class="faq-question">What happens during a run?</h3>
+            <p class="faq-answer">
+                Each run goes through these checks in order. The cheap local checks come first, so a run that
+                is going to skip anyway never touches Jellyfin or the array:
+            </p>
+            <ol class="faq-list">
+                <li>Cache and array paths must exist</li>
+                <li>Skip if Unraid's own mover is running</li>
+                <li>Skip if a parity check, sync or rebuild is running</li>
+                <li>Stop if cache usage is below the threshold</li>
+                <li>Connect to Jellyfin and validate the API key and User IDs</li>
+                <li>Fetch played items and move the ones still on cache (parity is re-checked before every file)</li>
+            </ol>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="faq-item">
             <h3 class="faq-question">How do I find my Jellyfin User ID?</h3>
             <p class="faq-answer">
                 There are several ways to find your User ID:
@@ -66,6 +84,12 @@
             <p class="faq-answer">
                 Go to Jellyfin Dashboard > API Keys > Add. Give it a name like "Smart Mover" and copy the generated key.
                 This key allows Smart Mover to query playback status without needing your password.
+            </p>
+            <p class="faq-answer">
+                Smart Mover sends the key as <code class="text-mono">Authorization: MediaBrowser Token="..."</code>.
+                Jellyfin 12 disabled the older headers and the <code class="text-mono">?api_key=</code> parameter,
+                so Smart Mover 1.8.2 or later is required for Jellyfin 12. Older versions fail with
+                <code class="text-mono">Environment validation failed</code> even though the key is still valid.
             </p>
         </div>
     </div>
@@ -94,6 +118,27 @@
                 <li><strong>Set Jellyfin Prefix:</strong> <code class="text-mono">/media</code></li>
                 <li><strong>Set Local Prefix:</strong> <code class="text-mono">/mnt/cache/media</code></li>
             </ul>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="faq-item">
+            <h3 class="faq-question">Why was a run skipped or stopped because of a parity check?</h3>
+            <p class="faq-answer">
+                Writing to the array during a parity check doesn't harm your data, but it slows both the check and the
+                moves down heavily. During a disk rebuild it also adds load while the array has no spare parity.
+                So Smart Mover stays out of the way:
+            </p>
+            <ul class="faq-list">
+                <li><strong>Skips the run</strong> if a parity check, sync or rebuild is already running when it starts</li>
+                <li><strong>Stops between files</strong> if one starts mid-run. The file being copied finishes first, nothing is left half-moved, and the rest moves on the next run</li>
+                <li><strong>Fails safe:</strong> if it can't read the parity status, it skips the run instead of assuming it's idle</li>
+            </ul>
+            <p class="faq-answer">
+                Look for lines starting with <code class="text-mono">PARITY:</code> on the Logs page, for example
+                <code class="text-mono">PARITY: Parity check/sync is running (83% done), skipping this run</code>.
+                Not running on an Unraid array? Set the <code class="text-mono">IGNORE_PARITY_CHECK=true</code> environment variable on the container.
+            </p>
         </div>
     </div>
 
@@ -131,7 +176,9 @@
             <ul class="faq-list">
                 <li>Verify Dry Run mode is disabled for actual moves</li>
                 <li>Check that cache usage exceeds your threshold</li>
+                <li>Check the Logs page for <code class="text-mono">PARITY:</code> lines; runs are skipped while a parity check is running</li>
                 <li>Confirm the Jellyfin API key and User IDs are correct</li>
+                <li>Seeing <code class="text-mono">Environment validation failed</code> after a Jellyfin upgrade? Update Smart Mover to 1.8.2 or later</li>
                 <li>Verify path translation settings match your setup</li>
                 <li>Check the Logs page for error messages</li>
                 <li>Ensure the content is marked as "played" in Jellyfin (not just partially watched)</li>

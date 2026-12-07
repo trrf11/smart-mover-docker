@@ -20,8 +20,8 @@
   </Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:9898]</WebUI>
-  <TemplateURL>https://raw.githubusercontent.com/trrf/smart-mover-docker/main/unraid-template.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/trrf/smart-mover-docker/main/icon.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/trrf11/smart-mover-docker/main/unraid-template.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/trrf11/smart-mover-docker/main/icon.png</Icon>
   <ExtraParams/>
   <PostArgs/>
   <CPUset/>

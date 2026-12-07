@@ -675,7 +675,7 @@ test_api_endpoints() {
 
     # Test with simple GET request
     if ! curl -s -f -o "$tmp_response" -D "$tmp_headers" \
-        -H "X-MediaBrowser-Token: $JELLYFIN_API_KEY" \
+        -H "Authorization: MediaBrowser Token=\"$JELLYFIN_API_KEY\"" \
         -H "Accept: application/json" \
         "$test_url"; then
         log_message "ERROR: Failed to connect to Jellyfin server at $JELLYFIN_URL"
@@ -698,7 +698,7 @@ test_api_endpoints() {
     debug_log " Testing user endpoint: $user_url"
 
     if ! curl -s -f -o "$tmp_response" -D "$tmp_headers" \
-        -H "X-MediaBrowser-Token: $JELLYFIN_API_KEY" \
+        -H "Authorization: MediaBrowser Token=\"$JELLYFIN_API_KEY\"" \
         -H "Accept: application/json" \
         "$user_url"; then
         log_message "ERROR: Failed to access user endpoint. Check JELLYFIN_USER_ID"
@@ -720,7 +720,7 @@ test_api_endpoints() {
     debug_log " Testing items endpoint: $items_url"
 
     if ! curl -s -f -o "$tmp_response" -D "$tmp_headers" \
-        -H "X-MediaBrowser-Token: $JELLYFIN_API_KEY" \
+        -H "Authorization: MediaBrowser Token=\"$JELLYFIN_API_KEY\"" \
         -H "Accept: application/json" \
         "$items_url"; then
         log_message "ERROR: Failed to access items endpoint"
@@ -748,7 +748,7 @@ make_api_call() {
     local description="$3"
 
     log_stderr "DEBUG: Making $method request to: $url at $(date '+%Y-%m-%d %H:%M:%S')"
-    log_stderr "DEBUG: Request headers: X-MediaBrowser-Token: [hidden], Accept: application/json"
+    log_stderr "DEBUG: Request headers: Authorization: MediaBrowser Token=[hidden], Accept: application/json"
 
     # Create temporary files
     local tmp_response
@@ -764,7 +764,7 @@ make_api_call() {
     # Make the curl call with verbose output for debugging
     if ! curl -v -s -w "\n%{http_code}" \
         -X "$method" \
-        -H "X-MediaBrowser-Token: $JELLYFIN_API_KEY" \
+        -H "Authorization: MediaBrowser Token=\"$JELLYFIN_API_KEY\"" \
         -H "Accept: application/json" \
         "$url" 2>"$tmp_headers" > "$tmp_response"; then
         log_stderr "ERROR: Curl command failed for $description"

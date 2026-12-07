@@ -239,6 +239,11 @@ move_single_file() {
     local target_path="$2"
     local file_type="$3"  # For logging: "video", "subtitle", "file"
 
+    # Re-check parity before every file (a check can start mid-run)
+    if ! parity_guard; then
+        return 3  # Stopped - parity check running
+    fi
+
     # Check if target already exists
     if [ -f "$target_path" ]; then
         debug_log " Target $file_type already exists: $target_path"
@@ -1087,6 +1092,7 @@ process_played_items() {
     local cache_usage=$1
     local count=0
     local skipped=0
+    local stopped_at=""
 
     # Reset global statistics counters
     STATS_MOVIES_COUNT=0
@@ -1228,6 +1234,11 @@ process_played_items() {
         process_item "$path" "$cache_usage"
         result=$?
 
+        if [ "$STOPPED_FOR_PARITY" = true ]; then
+            stopped_at="$count of $total_to_move items"
+            break
+        fi
+
         # Track skipped items (return code 2)
         if [ "$result" -eq 2 ]; then
             skipped=$((skipped + 1))
@@ -1237,6 +1248,7 @@ process_played_items() {
     # Process orphaned subtitles
     local orphan_count=0
     while IFS='|' read -r name type series_name path; do
+        [ "$STOPPED_FOR_PARITY" = true ] && break
         [ -n "$path" ] || continue
         orphan_count=$((orphan_count + 1))
 
@@ -1249,6 +1261,9 @@ process_played_items() {
         fi
 
         move_orphan_subtitles "$(translate_jellyfin_path "$path")"
+        if [ "$STOPPED_FOR_PARITY" = true ] && [ -z "$stopped_at" ]; then
+            stopped_at="orphaned subtitles $orphan_count of $total_orphans"
+        fi
     done < "$tmp_orphans"
 
     # Calculate totals
@@ -1314,6 +1329,13 @@ process_played_items() {
         if [ "$STATS_ERRORS" -gt 0 ]; then
             log_message "  Errors: $STATS_ERRORS"
         fi
+    fi
+    if [ "$STOPPED_FOR_PARITY" = true ]; then
+        log_message "========================================="
+        log_message "PARITY: STOPPED EARLY at $stopped_at - parity check started mid-run"
+        log_message "PARITY: No file was interrupted; the remaining items will move on the next run"
+        log_message "========================================="
+        emit_status "Stopped - Parity check started mid-run"
     fi
     return 0
 }
@@ -1411,11 +1433,57 @@ is_mover_running() {
 # parity check/sync/rebuild is running and 0 when idle. /proc/mdstat isn't
 # namespaced, so this also works inside the container.
 MDSTAT_FILE="${MDSTAT_FILE:-/proc/mdstat}"
-is_parity_running() {
-    [ -r "$MDSTAT_FILE" ] || return 1
-    local pos
+# Set IGNORE_PARITY_CHECK=true only when not running on Unraid (no md array).
+IGNORE_PARITY_CHECK="${IGNORE_PARITY_CHECK:-false}"
+STOPPED_FOR_PARITY=false
+PARITY_DETAIL=""
+
+# Returns 0 = running, 1 = idle, 2 = unknown (can't read status).
+# Sets PARITY_DETAIL to a human-readable description for the log.
+get_parity_status() {
+    if [ ! -r "$MDSTAT_FILE" ]; then
+        PARITY_DETAIL="cannot read $MDSTAT_FILE"
+        return 2
+    fi
+    local pos size
     pos=$(grep -m1 '^mdResyncPos=' "$MDSTAT_FILE" 2>/dev/null | cut -d= -f2)
-    [ -n "$pos" ] && [ "$pos" -gt 0 ] 2>/dev/null
+    size=$(grep -m1 '^mdResync=' "$MDSTAT_FILE" 2>/dev/null | cut -d= -f2)
+    if ! [[ "$pos" =~ ^[0-9]+$ ]]; then
+        PARITY_DETAIL="no mdResyncPos in $MDSTAT_FILE"
+        return 2
+    fi
+    if [ "$pos" -gt 0 ]; then
+        if [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -gt 0 ]; then
+            PARITY_DETAIL="$((pos * 100 / size))% done"
+        else
+            PARITY_DETAIL="in progress"
+        fi
+        return 0
+    fi
+    PARITY_DETAIL="idle"
+    return 1
+}
+
+# Backwards-compatible boolean helper
+is_parity_running() {
+    get_parity_status
+    [ $? -eq 0 ]
+}
+
+# Called before every file move. Returns 0 if it's safe to move.
+# If a parity check started (or status became unreadable) mid-run, logs it
+# once, sets STOPPED_FOR_PARITY=true and returns 1.
+parity_guard() {
+    [ "$IGNORE_PARITY_CHECK" = true ] && return 0
+    [ "$STOPPED_FOR_PARITY" = true ] && return 1
+    get_parity_status
+    case $? in
+        1) return 0 ;;
+        0) log_message "PARITY: Parity check started during this run ($PARITY_DETAIL), stopping before next file" ;;
+        *) log_message "PARITY: WARNING - lost parity status ($PARITY_DETAIL), stopping before next file to be safe" ;;
+    esac
+    STOPPED_FOR_PARITY=true
+    return 1
 }
 
 # Function to check cache usage
@@ -1475,11 +1543,27 @@ main() {
         exit 0
     fi
 
-    # Check if a parity check/sync is running
-    if is_parity_running; then
-        log_message "Parity check is running, skipping"
-        emit_status "Skipped - Parity check running"
-        exit 0
+    # Check if a parity check/sync/rebuild is running
+    if [ "$IGNORE_PARITY_CHECK" = true ]; then
+        log_message "PARITY: Check disabled (IGNORE_PARITY_CHECK=true)"
+    else
+        get_parity_status
+        case $? in
+            0)
+                log_message "PARITY: Parity check/sync is running ($PARITY_DETAIL), skipping this run"
+                emit_status "Skipped - Parity check running ($PARITY_DETAIL)"
+                exit 0
+                ;;
+            1)
+                log_message "PARITY: No parity check running"
+                ;;
+            *)
+                log_message "PARITY: WARNING - could not determine parity status ($PARITY_DETAIL), skipping this run to be safe"
+                log_message "PARITY: If this isn't an Unraid array, set IGNORE_PARITY_CHECK=true"
+                emit_status "Skipped - Parity status unknown"
+                exit 0
+                ;;
+        esac
     fi
 
     # Check cache usage
@@ -1516,9 +1600,9 @@ main() {
         log_message "DRY-RUN COMPLETE"
         log_message "To actually move files, run without --dry-run"
         log_message "========================================="
-        emit_status "Complete - Dry run finished"
+        [ "$STOPPED_FOR_PARITY" = true ] || emit_status "Complete - Dry run finished"
     else
-        emit_status "Complete"
+        [ "$STOPPED_FOR_PARITY" = true ] || emit_status "Complete"
     fi
 }
 

@@ -1407,13 +1407,15 @@ is_mover_running() {
 }
 
 # Function to check if parity check is running
+# Unraid's md driver exposes mdResyncPos in /proc/mdstat; it's > 0 while a
+# parity check/sync/rebuild is running and 0 when idle. /proc/mdstat isn't
+# namespaced, so this also works inside the container.
+MDSTAT_FILE="${MDSTAT_FILE:-/proc/mdstat}"
 is_parity_running() {
-    if [ -f /proc/mdstat ]; then
-        if grep -q "resync" /proc/mdstat; then
-            return 0  # Parity check is running
-        fi
-    fi
-    return 1  # Parity check is not running
+    [ -r "$MDSTAT_FILE" ] || return 1
+    local pos
+    pos=$(grep -m1 '^mdResyncPos=' "$MDSTAT_FILE" 2>/dev/null | cut -d= -f2)
+    [ -n "$pos" ] && [ "$pos" -gt 0 ] 2>/dev/null
 }
 
 # Function to check cache usage
@@ -1454,14 +1456,8 @@ main() {
         exit 1
     fi
 
-    # Validate environment first
-    emit_status "Validating environment..."
-    if ! validate_environment; then
-        log_message "ERROR: Environment validation failed"
-        exit 1
-    fi
-
-    # Validate required paths
+    # Cheap local checks first, so a run that's going to skip anyway
+    # doesn't touch Jellyfin or the array.
     if [ ! -d "$CACHE_DRIVE" ]; then
         log_message "ERROR: Cache drive path does not exist: $CACHE_DRIVE"
         exit 1
@@ -1479,6 +1475,13 @@ main() {
         exit 0
     fi
 
+    # Check if a parity check/sync is running
+    if is_parity_running; then
+        log_message "Parity check is running, skipping"
+        emit_status "Skipped - Parity check running"
+        exit 0
+    fi
+
     # Check cache usage
     emit_status "Checking cache usage..."
     local cache_usage
@@ -1489,8 +1492,14 @@ main() {
     fi
     log_message "Cache: ${cache_usage}% used (threshold: ${CACHE_THRESHOLD}%)"
 
-    # Only process if cache usage is above threshold
+    # Only talk to Jellyfin when there's actually work to do
     if [ "$cache_usage" -ge "$CACHE_THRESHOLD" ]; then
+        emit_status "Validating environment..."
+        if ! validate_environment; then
+            log_message "ERROR: Environment validation failed"
+            exit 1
+        fi
+
         emit_status "Fetching played items from Jellyfin..."
         if ! process_played_items "$cache_usage"; then
             log_message "ERROR: Failed to process played items"

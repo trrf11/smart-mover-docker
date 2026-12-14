@@ -28,7 +28,7 @@ DEBUG="${DEBUG:-true}"                                 # Set to true to enable d
 #########################################
 #
 # Configure your media pool paths. These are used to determine how files
-# are handled when moving (movies move entire folder, TV moves by episode).
+# are handled when moving (only video files move; sidecars stay on cache).
 #
 # Set these to match your Unraid share names:
 MOVIES_POOL="${MOVIES_POOL:-movies-pool}"   # Your movies share name (e.g., "movies", "films", "movies-pool")
@@ -84,18 +84,16 @@ LOG_FILE="$SCRIPT_DIR/jellyfin_smart_mover.log"
 # Dry-run mode flag (can be set via environment variable)
 DRY_RUN="${DRY_RUN:-false}"
 
-# Subtitle file extensions
-SUBTITLE_EXTENSIONS="srt sub ass ssa vtt idx smi"
+# Video file extensions. Only these move to the array; every other file
+# (subtitles, nfo, artwork) stays on cache so the array disk can stay asleep.
+VIDEO_EXTENSIONS="mkv mp4 m4v avi mov wmv ts m2ts mts mpg mpeg vob webm flv iso"
 
 # Counters for summary statistics (reset in process_played_items)
 STATS_MOVIES_COUNT=0        # Number of movies processed
 STATS_MOVIES_VIDEOS=0       # Video files moved for movies
-STATS_MOVIES_SUBTITLES=0    # Subtitle files moved for movies
 STATS_TV_COUNT=0            # Number of TV episodes processed
 STATS_TV_VIDEOS=0           # Video files moved for TV
-STATS_TV_SUBTITLES=0        # Subtitle files moved for TV
 STATS_SKIPPED=0             # Items skipped (not on cache/already exists)
-STATS_ORPHAN_SUBTITLES=0    # Subtitles moved whose video was already on array
 STATS_ERRORS=0              # Errors encountered
 
 # Parse command line arguments
@@ -177,14 +175,14 @@ dry_run_log() {
     fi
 }
 
-# Function to check if file has a subtitle extension
-is_subtitle_file() {
+# Function to check if file has a video extension
+is_video_file() {
     local file="$1"
     local ext="${file##*.}"
     ext=$(echo "$ext" | tr '[:upper:]' '[:lower:]')
 
-    for sub_ext in $SUBTITLE_EXTENSIONS; do
-        if [ "$ext" = "$sub_ext" ]; then
+    for video_ext in $VIDEO_EXTENSIONS; do
+        if [ "$ext" = "$video_ext" ]; then
             return 0
         fi
     done
@@ -219,25 +217,13 @@ translate_jellyfin_path() {
     fi
 }
 
-# Function to extract S##E## pattern from filename
-# Returns the pattern (e.g., "S01E03") or empty string if not found
-extract_episode_pattern() {
-    local filename="$1"
-
-    # Match S##E## pattern (case insensitive)
-    if [[ "$filename" =~ [Ss]([0-9]{1,2})[Ee]([0-9]{1,2}) ]]; then
-        # Return uppercase normalized format
-        printf "S%02dE%02d" "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))"
-    fi
-}
-
 # Function to move a single file (used by both movie and TV handlers)
 # Uses rsync for safe cross-filesystem transfers with verification
 # Returns 0 on success, 1 on failure, 2 on skip (already exists)
 move_single_file() {
     local source_path="$1"
     local target_path="$2"
-    local file_type="$3"  # For logging: "video", "subtitle", "file"
+    local file_type="$3"  # For logging: "video", "file"
 
     # Re-check parity before every file (a check can start mid-run)
     if ! parity_guard; then
@@ -310,150 +296,63 @@ cleanup_empty_dirs() {
     done
 }
 
-# Function to move associated subtitle files for TV episodes
-# Finds files in the same directory matching the S##E## pattern
-# Updates global STATS_TV_SUBTITLES counter
-move_tv_subtitles() {
-    local video_path="$1"
-    local video_dir
-    video_dir=$(dirname "$video_path")
-    local video_filename
-    video_filename=$(basename "$video_path")
-
-    # Extract episode pattern from video filename
-    local episode_pattern
-    episode_pattern=$(extract_episode_pattern "$video_filename")
-
-    if [ -z "$episode_pattern" ]; then
-        debug_log " No episode pattern found in $video_filename, skipping subtitle search"
-        return 0
-    fi
-
-    debug_log " Looking for subtitles matching pattern $episode_pattern in $video_dir"
-
-    local subtitle_count=0
-
-    # Find all files in the same directory
-    for file in "$video_dir"/*; do
-        [ -f "$file" ] || continue
-
-        local filename
-        filename=$(basename "$file")
-
-        # Skip the video file itself
-        [ "$filename" = "$video_filename" ] && continue
-
-        # Check if it's a subtitle file
-        if ! is_subtitle_file "$filename"; then
-            continue
-        fi
-
-        # Check if it matches the episode pattern
-        local file_pattern
-        file_pattern=$(extract_episode_pattern "$filename")
-
-        if [ "$file_pattern" = "$episode_pattern" ]; then
-            debug_log " Found matching subtitle: $filename"
-
-            # Calculate target path
-            local rel_path="${file#$CACHE_DRIVE/}"
-            local target_path="$ARRAY_PATH/$rel_path"
-
-            local move_result
-            move_single_file "$file" "$target_path" "subtitle"
-            move_result=$?
-
-            if [ "$move_result" -eq 0 ]; then
-                subtitle_count=$((subtitle_count + 1))
-            fi
-        fi
-    done
-
-    if [ "$subtitle_count" -gt 0 ]; then
-        # Update global stats
-        STATS_TV_SUBTITLES=$((STATS_TV_SUBTITLES + subtitle_count))
-
-        if [ "$DRY_RUN" = true ]; then
-            debug_log " Would move $subtitle_count subtitle file(s) for $episode_pattern"
-        else
-            debug_log " Moved $subtitle_count subtitle file(s) for $episode_pattern"
-        fi
-    fi
-
-    return 0
-}
-
-# Function to move entire movie folder
-# Returns 0 on success (files moved), 1 on error, 2 if all files already existed
+# Function to move the video file(s) of a movie to the array
+# Only video files move. Subtitles, NFOs and artwork stay on cache, so
+# Jellyfin and its subtitle/metadata tasks never wake the array disk for them.
+# Thanks to the user share they still sit in the same folder from Jellyfin's view.
+# Returns 0 on success (files moved), 1 on error, 2 if all videos already existed
 # Updates global STATS_MOVIES_* counters
-move_movie_folder() {
+move_movie_videos() {
     local video_path="$1"
     local movie_dir
     movie_dir=$(dirname "$video_path")
 
-    debug_log " Moving entire movie folder: $movie_dir"
+    debug_log " Moving video files from movie folder: $movie_dir"
 
-    local file_count=0
     local video_count=0
-    local subtitle_count=0
+    local kept_count=0
     local skip_count=0
     local error_count=0
 
-    # Move all files in the movie directory
     for file in "$movie_dir"/*; do
         [ -f "$file" ] || continue
 
-        local filename
-        filename=$(basename "$file")
+        # Sidecar files (subtitles, nfo, artwork) stay on cache
+        if ! is_video_file "$file"; then
+            kept_count=$((kept_count + 1))
+            continue
+        fi
 
         # Calculate target path
         local rel_path="${file#$CACHE_DRIVE/}"
         local target_path="$ARRAY_PATH/$rel_path"
 
-        # Determine file type for logging and counting
-        local file_type="file"
-        local is_subtitle=false
-        if is_subtitle_file "$filename"; then
-            file_type="subtitle"
-            is_subtitle=true
-        elif [[ "$file" = "$video_path" ]]; then
-            file_type="video"
-        fi
-
         local move_result
-        move_single_file "$file" "$target_path" "$file_type"
+        move_single_file "$file" "$target_path" "video"
         move_result=$?
 
         case $move_result in
-            0)
-                file_count=$((file_count + 1))
-                if [ "$is_subtitle" = true ]; then
-                    subtitle_count=$((subtitle_count + 1))
-                else
-                    video_count=$((video_count + 1))
-                fi
-                ;;
+            0) video_count=$((video_count + 1)) ;;
             1) error_count=$((error_count + 1)) ;;
             2) skip_count=$((skip_count + 1)) ;;
         esac
     done
 
     if [ "$DRY_RUN" = true ]; then
-        debug_log " Would move $file_count file(s) from movie folder ($video_count video, $subtitle_count subtitles)"
+        debug_log " Would move $video_count video file(s), keeping $kept_count other file(s) on cache"
     else
-        debug_log " Moved $file_count file(s) from movie folder ($video_count video, $subtitle_count subtitles)"
+        debug_log " Moved $video_count video file(s), kept $kept_count other file(s) on cache"
     fi
 
     # Update global stats if we moved files
-    if [ "$file_count" -gt 0 ]; then
+    if [ "$video_count" -gt 0 ]; then
         STATS_MOVIES_COUNT=$((STATS_MOVIES_COUNT + 1))
         STATS_MOVIES_VIDEOS=$((STATS_MOVIES_VIDEOS + video_count))
-        STATS_MOVIES_SUBTITLES=$((STATS_MOVIES_SUBTITLES + subtitle_count))
     fi
 
-    # Clean up empty movie directory after moving files
+    # Clean up the movie directory if it ended up empty
     # cleanup_empty_dirs handles dry-run mode internally
-    if [ "$file_count" -gt 0 ] || [ "$DRY_RUN" = true ]; then
+    if [ "$video_count" -gt 0 ] || [ "$DRY_RUN" = true ]; then
         cleanup_empty_dirs "$movie_dir" "$CACHE_DRIVE"
     fi
 
@@ -461,122 +360,11 @@ move_movie_folder() {
     if [ "$error_count" -gt 0 ]; then
         STATS_ERRORS=$((STATS_ERRORS + error_count))
         return 1
-    elif [ "$file_count" -gt 0 ]; then
+    elif [ "$video_count" -gt 0 ]; then
         return 0
     else
-        return 2  # All files already existed
+        return 2  # All videos already existed
     fi
-}
-
-#########################################
-##     Orphaned subtitle handling      ##
-#########################################
-#
-# Edge case: a video was already moved to the array, and subtitles were
-# downloaded afterwards. Jellyfin writes them via /mnt/user, so they land
-# on cache next to a video that is no longer there. The regular pass only
-# looks at videos on cache, so these subtitles would never be moved.
-
-# Check if a subtitle file belongs to a given video
-# Movies: any subtitle in the movie folder belongs to the movie
-# TV: subtitle must have the same S##E## pattern
-# Other: subtitle must start with the video filename (without extension)
-subtitle_belongs_to_video() {
-    local sub_file="$1"
-    local video_path="$2"
-    local media_type="$3"
-
-    local sub_name video_name
-    sub_name=$(basename "$sub_file")
-    video_name=$(basename "$video_path")
-
-    case "$media_type" in
-        movie)
-            return 0
-            ;;
-        tv)
-            local video_pattern sub_pattern
-            video_pattern=$(extract_episode_pattern "$video_name")
-            [ -n "$video_pattern" ] || return 1
-            sub_pattern=$(extract_episode_pattern "$sub_name")
-            [ "$sub_pattern" = "$video_pattern" ]
-            return $?
-            ;;
-        *)
-            local stem="${video_name%.*}"
-            [[ "$sub_name" == "$stem".* ]]
-            return $?
-            ;;
-    esac
-}
-
-# List orphaned subtitles for an item (one path per line)
-# Only returns results when the video is on the array and NOT on cache
-find_orphan_subtitles() {
-    local item_path="$1"  # Translated path (cache location of the video)
-
-    # Must be a cache path
-    [[ "$item_path" == "$CACHE_DRIVE"* ]] || return 0
-
-    # Video must be gone from cache...
-    [ -f "$item_path" ] && return 0
-
-    # ...and present on the array
-    local rel_path="${item_path#$CACHE_DRIVE/}"
-    [ -f "$ARRAY_PATH/$rel_path" ] || return 0
-
-    # Leftover folder on cache?
-    local cache_dir
-    cache_dir=$(dirname "$item_path")
-    [ -d "$cache_dir" ] || return 0
-
-    local media_type
-    media_type=$(get_media_type "$item_path")
-
-    for file in "$cache_dir"/*; do
-        [ -f "$file" ] || continue
-        is_subtitle_file "$file" || continue
-        if subtitle_belongs_to_video "$file" "$item_path" "$media_type"; then
-            echo "$file"
-        fi
-    done
-}
-
-# Move orphaned subtitles for an item next to its video on the array
-# Returns 0 on success, 1 on error, 2 if nothing was moved
-move_orphan_subtitles() {
-    local item_path="$1"
-    local cache_dir
-    cache_dir=$(dirname "$item_path")
-
-    local moved=0
-    local errors=0
-
-    while IFS= read -r sub_file; do
-        [ -n "$sub_file" ] || continue
-        local rel_path="${sub_file#$CACHE_DRIVE/}"
-        local target_path="$ARRAY_PATH/$rel_path"
-
-        move_single_file "$sub_file" "$target_path" "subtitle"
-        case $? in
-            0) moved=$((moved + 1)) ;;
-            1) errors=$((errors + 1)) ;;
-        esac
-    done < <(find_orphan_subtitles "$item_path")
-
-    STATS_ORPHAN_SUBTITLES=$((STATS_ORPHAN_SUBTITLES + moved))
-
-    if [ "$moved" -gt 0 ] || [ "$DRY_RUN" = true ]; then
-        cleanup_empty_dirs "$cache_dir" "$CACHE_DRIVE"
-    fi
-
-    if [ "$errors" -gt 0 ]; then
-        STATS_ERRORS=$((STATS_ERRORS + errors))
-        return 1
-    elif [ "$moved" -gt 0 ]; then
-        return 0
-    fi
-    return 2
 }
 
 # Function to validate API key format
@@ -980,14 +768,14 @@ process_item() {
 
     case "$media_type" in
         movie)
-            # For movies, move the entire folder
-            debug_log " Processing as movie - will move entire folder"
-            move_movie_folder "$item_path"
+            # For movies, move the video file(s) only; sidecars stay on cache
+            debug_log " Processing as movie - will move video file(s) only"
+            move_movie_videos "$item_path"
             return $?
             ;;
         tv)
-            # For TV, move the video file then find and move matching subtitles
-            debug_log " Processing as TV episode - will move video and matching subtitles"
+            # For TV, move the episode video only; subtitles stay on cache
+            debug_log " Processing as TV episode - will move video only"
 
             # Get target path on array for the video
             local rel_path="${item_path#$CACHE_DRIVE/}"
@@ -998,8 +786,6 @@ process_item() {
             # Check if target already exists
             if [ -f "$array_path" ]; then
                 debug_log " Target video already exists: $array_path"
-                # Still check for subtitles that might need moving
-                move_tv_subtitles "$item_path"
                 return 2  # Skip - already exists
             fi
 
@@ -1018,9 +804,6 @@ process_item() {
                 STATS_TV_COUNT=$((STATS_TV_COUNT + 1))
                 STATS_TV_VIDEOS=$((STATS_TV_VIDEOS + 1))
             fi
-
-            # Move associated subtitle files (updates STATS_TV_SUBTITLES internally)
-            move_tv_subtitles "$item_path"
 
             # Clean up empty directories (season folder, show folder)
             # cleanup_empty_dirs handles dry-run mode internally
@@ -1097,12 +880,9 @@ process_played_items() {
     # Reset global statistics counters
     STATS_MOVIES_COUNT=0
     STATS_MOVIES_VIDEOS=0
-    STATS_MOVIES_SUBTITLES=0
     STATS_TV_COUNT=0
     STATS_TV_VIDEOS=0
-    STATS_TV_SUBTITLES=0
     STATS_SKIPPED=0
-    STATS_ORPHAN_SUBTITLES=0
     STATS_ERRORS=0
 
     debug_log "Processing played items with cache usage at $cache_usage%"
@@ -1112,11 +892,9 @@ process_played_items() {
     tmp_items=$(mktemp)
     local tmp_to_move
     tmp_to_move=$(mktemp)
-    local tmp_orphans
-    tmp_orphans=$(mktemp)
 
     # Ensure temp files are cleaned up
-    trap 'rm -f "$tmp_items" "$tmp_to_move" "$tmp_orphans"' EXIT
+    trap 'rm -f "$tmp_items" "$tmp_to_move"' EXIT
 
     log_message "Fetching played items from Jellyfin..."
 
@@ -1148,14 +926,11 @@ process_played_items() {
 
         if item_needs_moving "$path"; then
             echo "$name|$type|$series_name|$path" >> "$tmp_to_move"
-        elif [ -n "$(find_orphan_subtitles "$(translate_jellyfin_path "$path")")" ]; then
-            # Video already on array, but subtitles left behind on cache
-            echo "$name|$type|$series_name|$path" >> "$tmp_orphans"
         fi
     done < "$tmp_items"
 
     # Check if any items need moving
-    if [ ! -s "$tmp_to_move" ] && [ ! -s "$tmp_orphans" ]; then
+    if [ ! -s "$tmp_to_move" ]; then
         log_message "========================================="
         log_message "No items need moving"
         log_message "========================================="
@@ -1167,8 +942,6 @@ process_played_items() {
     # Count items to move
     local total_to_move
     total_to_move=$(wc -l < "$tmp_to_move")
-    local total_orphans
-    total_orphans=$(wc -l < "$tmp_orphans")
 
     # Display list of items that WILL be moved
     local item_num=0
@@ -1195,25 +968,6 @@ process_played_items() {
             log_message "      Cache: $local_path"
         done < "$tmp_to_move"
 
-        log_message "========================================="
-    fi
-
-    # Display items with orphaned subtitles
-    if [ "$total_orphans" -gt 0 ]; then
-        log_message "Orphaned subtitles to move ($total_orphans items, video already on array):"
-        log_message "========================================="
-        item_num=0
-        while IFS='|' read -r name type series_name path; do
-            item_num=$((item_num + 1))
-            if [ "$type" = "Episode" ] && [ -n "$series_name" ]; then
-                log_message "  $item_num. [TV] $series_name - $name"
-            else
-                log_message "  $item_num. [$type] $name"
-            fi
-            while IFS= read -r sub_file; do
-                log_message "      Cache: $sub_file"
-            done < <(find_orphan_subtitles "$(translate_jellyfin_path "$path")")
-        done < "$tmp_orphans"
         log_message "========================================="
     fi
 
@@ -1245,55 +999,27 @@ process_played_items() {
         fi
     done < "$tmp_to_move"
 
-    # Process orphaned subtitles
-    local orphan_count=0
-    while IFS='|' read -r name type series_name path; do
-        [ "$STOPPED_FOR_PARITY" = true ] && break
-        [ -n "$path" ] || continue
-        orphan_count=$((orphan_count + 1))
-
-        if [ "$DRY_RUN" = true ]; then
-            log_message "[$orphan_count/$total_orphans] Would move: subtitles for $name"
-            emit_status "[$orphan_count/$total_orphans] Checking subtitles: $name"
-        else
-            log_message "[$orphan_count/$total_orphans] Moving: subtitles for $name"
-            emit_status "[$orphan_count/$total_orphans] Moving subtitles: $name"
-        fi
-
-        move_orphan_subtitles "$(translate_jellyfin_path "$path")"
-        if [ "$STOPPED_FOR_PARITY" = true ] && [ -z "$stopped_at" ]; then
-            stopped_at="orphaned subtitles $orphan_count of $total_orphans"
-        fi
-    done < "$tmp_orphans"
-
     # Calculate totals
     local total_moved=$((STATS_MOVIES_COUNT + STATS_TV_COUNT))
     local total_videos=$((STATS_MOVIES_VIDEOS + STATS_TV_VIDEOS))
-    local total_subtitles=$((STATS_MOVIES_SUBTITLES + STATS_TV_SUBTITLES + STATS_ORPHAN_SUBTITLES))
-    local total_files=$((total_videos + total_subtitles))
+    local total_files=$total_videos
 
     # Display summary
     if [ "$DRY_RUN" = true ]; then
         log_message "========================================="
-        log_message "Dry-run summary: Processed $((count + orphan_count)) of $total_jellyfin played items from Jellyfin"
-        log_message "  ($count with video on cache, $orphan_count with orphaned subtitles only)"
+        log_message "Dry-run summary: Processed $count of $total_jellyfin played items from Jellyfin"
         log_message "========================================="
         if [ "$STATS_MOVIES_COUNT" -gt 0 ]; then
             log_message "  Movies: $STATS_MOVIES_COUNT would be moved"
             log_message "    - Video files: $STATS_MOVIES_VIDEOS"
-            log_message "    - Subtitle files: $STATS_MOVIES_SUBTITLES"
         fi
         if [ "$STATS_TV_COUNT" -gt 0 ]; then
             log_message "  TV Episodes: $STATS_TV_COUNT would be moved"
             log_message "    - Video files: $STATS_TV_VIDEOS"
-            log_message "    - Subtitle files: $STATS_TV_SUBTITLES"
-        fi
-        if [ "$STATS_ORPHAN_SUBTITLES" -gt 0 ]; then
-            log_message "  Orphaned subtitles: $STATS_ORPHAN_SUBTITLES would be moved for $orphan_count items (video already on array)"
         fi
         if [ "$total_files" -gt 0 ]; then
             log_message "  -----------------------------------------"
-            log_message "  Total: $total_files files ($total_videos video, $total_subtitles subtitles)"
+            log_message "  Total: $total_files video files (subtitles, nfo and artwork stay on cache)"
         else
             log_message "  No files to move (all on array or not found)"
         fi
@@ -1303,25 +1029,19 @@ process_played_items() {
         fi
     else
         log_message "========================================="
-        log_message "Summary: Processed $((count + orphan_count)) of $total_jellyfin played items from Jellyfin"
-        log_message "  ($count with video on cache, $orphan_count with orphaned subtitles only)"
+        log_message "Summary: Processed $count of $total_jellyfin played items from Jellyfin"
         log_message "========================================="
         if [ "$STATS_MOVIES_COUNT" -gt 0 ]; then
             log_message "  Movies: $STATS_MOVIES_COUNT moved"
             log_message "    - Video files: $STATS_MOVIES_VIDEOS"
-            log_message "    - Subtitle files: $STATS_MOVIES_SUBTITLES"
         fi
         if [ "$STATS_TV_COUNT" -gt 0 ]; then
             log_message "  TV Episodes: $STATS_TV_COUNT moved"
             log_message "    - Video files: $STATS_TV_VIDEOS"
-            log_message "    - Subtitle files: $STATS_TV_SUBTITLES"
-        fi
-        if [ "$STATS_ORPHAN_SUBTITLES" -gt 0 ]; then
-            log_message "  Orphaned subtitles: $STATS_ORPHAN_SUBTITLES moved for $orphan_count items (video already on array)"
         fi
         if [ "$total_files" -gt 0 ]; then
             log_message "  -----------------------------------------"
-            log_message "  Total: $total_files files ($total_videos video, $total_subtitles subtitles)"
+            log_message "  Total: $total_files video files (subtitles, nfo and artwork stay on cache)"
         else
             log_message "  No files moved (all on array or not found)"
         fi

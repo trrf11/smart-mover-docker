@@ -9,9 +9,8 @@ A Docker-based web application for Unraid that intelligently moves watched media
 - **Settings Management**: Configure all options via web interface
 - **Manual & Scheduled Runs**: On-demand execution with cron-based scheduling
 - **Smart Move Logic**:
-  - Movies: Moves entire folder (video + subtitles + extras)
-  - TV Shows: Moves episode files + matching subtitles
-  - Orphaned subtitles: Subtitles downloaded after the video was already moved (so they land on cache) are moved next to the video on the array
+  - Only video files move to the array (movies and TV episodes)
+  - Subtitles, NFOs and artwork stay on cache, so Jellyfin's subtitle and metadata tasks never wake the array disk. Through the user share they still sit in the same folder as the video
 - **Parity-Aware**: Skips runs while an Unraid parity check, sync or rebuild is running, and stops cleanly between files if one starts mid-run
 - **Dry-Run Mode**: Preview changes before executing
 - **Run History**: Paginated log of past runs with expandable per-run log details (last 100 runs)
@@ -195,16 +194,17 @@ Each run goes through these steps in order. The cheap local checks come first, s
 6. **Query Jellyfin** - Gets list of played items for configured users
 7. **Filter watched content** - Identifies fully watched movies and TV episodes still on cache
 8. **Move files** (parity is re-checked before every file):
-   - **Movies**: Entire folder including video, subtitles, artwork, and extras
-   - **TV Episodes**: Episode file + matching subtitle files (same S##E## pattern)
-   - **Orphaned subtitles**: Subtitles on cache whose video is already on the array
+   - **Movies**: Video file(s) in the movie folder
+   - **TV Episodes**: The episode video file
+   - Everything else (subtitles, NFO, artwork) stays on cache
 
 ### What Gets Moved
 
 | Content Type | What Moves |
 |--------------|------------|
-| Movies | Entire movie folder (video, subs, artwork, NFO, extras) |
-| TV Episodes | Episode file + matching `.srt`, `.ass`, `.sub` files |
+| Movies | Video files in the movie folder (`.mkv`, `.mp4`, `.avi`, ...) |
+| TV Episodes | The episode video file |
+| Subtitles, NFO, artwork | Nothing: they stay on cache |
 
 ### Safety Features
 
